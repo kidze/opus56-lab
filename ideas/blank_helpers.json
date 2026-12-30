@@ -1,0 +1,348 @@
+[
+ {
+  "rules": [
+   {
+    "name": "Paid for nothing",
+    "why_it_pays": "Leveraged traders add positions and pay a funding premium, yet price does not move their way. Their margin erodes through funding and losses, so they eventually close or are liquidated, pushing price against them. We take the other side and usually collect the funding. Retail keeps doing it because leverage and \"the breakout is coming\" are permanently attractive.",
+    "coins": "liquid list",
+    "inputs": [
+     "close",
+     "fund",
+     "oi",
+     "byb_oi"
+    ],
+    "formula": "Decide once a day at 00:00 UTC, separately for each coin in the liquid list. Use only values already published at t. W, g, k are grid parameters.\n1. Open contracts Q in coin units (if the stored field is in dollars, divide it hour by hour by close). Q(t) = median of the hourly values in the 24 h ending t; needs at least 18 values. Use oi if it is valid at both t and t-W days. Otherwise use byb_oi if valid at both. Never mix the two sources. Otherwise s = 0.\n2. Build B = ln(Q(t) / Q(t - W days)).\n3. Annualised funding F = (sum of fund over the last 24*W hours) * 365 / W. Sign convention: positive means longs pay. Hours without a funding event count as 0. If the window has no funding record at all, s = 0.\n4. Progress r = ln(close(t) / close(t - 24*W hours)). If either close is missing, s = 0.\n5. Daily state s:\n   s = -1 if B >= g AND F >= 0.1095 + k AND r <= 0 (longs built up, pay a premium over the 10.95% default, and price did not rise).\n   s = +1 if B >= g AND F <= 0.1095 - k AND r >= 0 (shorts built up, funding well below default, and price did not fall).\n   Otherwise s = 0.\n6. Position = arithmetic mean of s over the last 5 daily decisions including today (days before the coin had data count as 0). It is therefore in {-1, -0.8, ..., +1}. No other stop or exit. Trade only when the position changes.\n7. When a coin leaves the liquid list or stops trading, its position goes to 0.",
+    "grid": [
+     {
+      "parameter": "W (days of build, funding and progress)",
+      "values": [
+       "7",
+       "14",
+       "28"
+      ]
+     },
+     {
+      "parameter": "g (minimum log growth of open contracts)",
+      "values": [
+       "0.05",
+       "0.10",
+       "0.20"
+      ]
+     },
+     {
+      "parameter": "k (annualised funding distance from 0.1095)",
+      "values": [
+       "0.05",
+       "0.11",
+       "0.22"
+      ]
+     }
+    ],
+    "expected_turnover": "Most coins are flat on most days. Guess: roughly 10 to 25 position units traded per coin per year, with holdings of about 1 to 3 weeks. Faster at W=7, slower at W=28.",
+    "when_it_would_fail": "A long sideways build that then breaks in the payers' favour. Open contracts dominated by hedged arbitrage (spot long, perp short) rather than directional retail, which distorts both funding and build. A change in exchanges' default funding rate. Sharp V-shaped reversals just after entry.",
+    "price_only_version": "The same daily schedule, coins and 5-day averaging, with s = sign(r) over W days (-1 if r <= 0, +1 if r > 0), ignoring open contracts and funding. This is plain momentum."
+   },
+   {
+    "name": "Flush rebound",
+    "why_it_pays": "Small leveraged longs are closed by the exchange at any price. That selling is mechanical and temporarily pushes price below where willing sellers would take it. Whoever supplies the bid after the forced selling, once open contracts have shrunk, is paid for carrying the risk. Retail keeps using high leverage with tight margin after every washout.",
+    "coins": "big list",
+    "inputs": [
+     "close",
+     "liq_l",
+     "liq_s",
+     "oi",
+     "byb_oi"
+    ],
+    "formula": "Decide once a day at 00:00 UTC, per coin in the big list. k, d, H are grid parameters.\n1. D = the most recent day of liq_l and liq_s already published at t. If D is more than 2 days old or missing, there is no new trigger.\n2. M = median of daily liq_l over the 60 days before D (D excluded). Needs at least 30 non-missing days and M > 0, otherwise no trigger.\n3. sigma = standard deviation of daily (00:00 to 00:00) log returns over the 60 days ending at t - 72 h; needs at least 30 returns. z = ln(close(t) / close(t - 72 h)) / (sigma * sqrt(3)).\n4. Open contracts Q in coin units (divide by close if stored in dollars), Q(t) = median of the last 24 hourly values. C = ln(Q(t) / Q(t - 72 h)). Use oi, else byb_oi, never mixed within one C.\n5. Trigger if ALL hold: liq_l(D) >= k * M; liq_l(D) >= 2 * liq_s(D) (missing liq_s = no trigger); z <= -d; C <= -0.05. If neither open-contract source exists for the coin, the C condition is skipped and the other three apply.\n6. On a trigger, position = +1, starting at that decision and held for H days (H daily decisions). A new trigger while long restarts the H-day clock without adding size. After H days with no new trigger, position = 0. No short side, no stop.\n7. A coin that drops out of the big list keeps its open trade until it expires; no new triggers.",
+    "grid": [
+     {
+      "parameter": "k (long liquidations as a multiple of their 60-day median)",
+      "values": [
+       "3",
+       "5",
+       "8"
+      ]
+     },
+     {
+      "parameter": "d (size of the 3-day fall in volatility units)",
+      "values": [
+       "1.0",
+       "1.5",
+       "2.0"
+      ]
+     },
+     {
+      "parameter": "H (holding days)",
+      "values": [
+       "3",
+       "7",
+       "14"
+      ]
+     }
+    ],
+    "expected_turnover": "Event driven and clustered in market-wide crashes. Guess: 2 to 8 trades per coin per year, each 2 position units, with exposure a minority of the time.",
+    "when_it_would_fail": "Cascades with a solvency cause (an exchange or token collapse), where the first flush is followed by larger ones. Grinding bear markets where each rebound is small. Changes in how liquidations are reported, which would distort the multiple of the median.",
+    "price_only_version": "Identical rule keeping only z <= -d (3-day volatility-scaled fall), then long for H days; no liquidation or open-contract conditions."
+   },
+   {
+    "name": "Big against small",
+    "why_it_pays": "While new leverage is being added, ordinary accounts move one way and the largest traders' dollars move the other. Small traders habitually sell rallies and buy dips, and are undercapitalised, so they are the ones forced out. We follow the large money only when small accounts on several exchanges are the counterparty, which is where forced closing later comes from.",
+    "coins": "liquid list",
+    "inputs": [
+     "bin_pos",
+     "acc",
+     "byb",
+     "gate",
+     "okx",
+     "oi",
+     "close"
+    ],
+    "formula": "Decide once a day at 00:00 UTC, per coin in the liquid list. W and h are grid parameters.\n1. P(t) = mean of bin_pos over the 24 h ending t (at least 18 values).\n2. For each small-account source X in {acc, byb, gate, okx}: X(t) = the same 24 h mean (for okx, the latest published daily value, at most 2 days old). A source is valid if X(t) and X(t - W days) both exist.\n3. dP = P(t) - P(t - W days). dA = equal-weight mean of X(t) - X(t - W days) over all valid sources; at least one source required.\n4. Scale without demeaning: zP = dP / sqrt(mean of dP^2 over the daily values of the trailing 180 days); zA = the same for dA. At least 60 daily values are required for each.\n5. B = ln(Q(t) / Q(t - W days)), Q = 24 h median of oi in coin units (divide by close if stored in dollars).\n6. s = +1 if B > 0 AND zP >= h AND zA <= -h. s = -1 if B > 0 AND zP <= -h AND zA >= h. Otherwise s = 0. Any missing input gives s = 0, so the rule is flat before about March 2023, when bin_pos has enough history.\n7. Position = mean of s over the last 5 daily decisions including today. No other exit. A coin leaving the list goes to 0.",
+    "grid": [
+     {
+      "parameter": "W (days of change)",
+      "values": [
+       "7",
+       "14",
+       "28"
+      ]
+     },
+     {
+      "parameter": "h (minimum scaled move on each side)",
+      "values": [
+       "0.25",
+       "0.5",
+       "1.0"
+      ]
+     }
+    ],
+    "expected_turnover": "Guess: 15 to 30 position units traded per coin per year, holdings of about 1 to 3 weeks.",
+    "when_it_would_fail": "When top accounts are mainly hedgers or market makers, so their dollar ratio carries no view. When Binance changes the definition of the top-trader ratio. Sharp news reversals. Only about three years of data, so the evidence is weaker than for the other two rules.",
+    "price_only_version": "m = ln(close(t)/close(t - W days)) / (daily return sigma over 60 days * sqrt(W)). s = +1 if m >= h, -1 if m <= -h, else 0, with the same 5-day averaging, over the same dates on which the full rule has valid data."
+   }
+  ]
+ },
+ {
+  "rules": [
+   {
+    "name": "Tourist volume fade",
+    "why_it_pays": "Korean, Turkish and leveraged-token buyers arrive in bursts, in whatever coin is being talked about. They are mostly long, pay any price, and are slow to leave. Capital controls and spot-only venues stop professionals arbitraging them away quickly. When a coin's trading migrates to these venues, the marginal buyer is a tourist and supply meets him. New waves of retail arrive every cycle, so the loser is replaced.",
+    "coins": "liquid list, cross-sectional and market-neutral. A coin is traded only if it has at least one retail source below.",
+    "inputs": [
+     "close",
+     "qv",
+     "fund",
+     "Upbit daily won volume and price",
+     "Bithumb daily won volume and price",
+     "Binance TRY daily lira volume and price",
+     "BtcTurk daily lira volume and price",
+     "leveraged tokens daily 3x-long and 3x-short dollars (Binance, Gate, Bybit)"
+    ],
+    "formula": "Decide once a day at 02:00 UTC, using only daily values already published. Parameters: S = short window in days, H = smoothing in days, B = 90 days.\n\n1. World volume of coin c on UTC day d: W = sum over the day's 24 hours of qv/close (units of coin). Also D = sum of qv (dollars).\n\n2. Daily log ratio per source:\n- Upbit, Bithumb, Binance TRY, BtcTurk: r = log((local currency volume / local price) / W).\n- Leveraged tokens on Binance, Gate, Bybit (each separately): r = log((3x-long dollars + 3x-short dollars) / D).\n- A day with zero or missing volume is missing.\n- Constant unit multipliers (1000X contracts) cancel in step 3.\n\n3. Surge per source: x = mean(r over days d-S+1..d) - median(r over days d-S-B+1..d-S). Valid only if at least ceil(2S/3) days exist in the short window and at least 60 days in the baseline. Clip x to [-2, +2].\n\n4. Families: Korea = mean of valid x of Upbit and Bithumb. Turkey = mean of valid x of Binance TRY and BtcTurk. Tokens = mean of valid x of the three token venues.\n\n5. In each family, across liquid-list coins that have it, q = (ascending rank - 0.5)/n - 0.5 (ties get the average rank). Drop a family on days with n < 8. score_c = mean of the coin's available q.\n\n6. Remove the price effect. Let m = q-rank (same formula) of the S-day log return of close across all coins that have a score. Fit score = a + b*m by ordinary least squares across those coins that day. u = residual.\n\n7. If fewer than 10 coins have u, all targets are 0. Otherwise p = (ascending rank of u - 0.5)/n, and target = -clip((p - 0.5)/0.3, -1, +1). Coins with the biggest retail surge are short, those with the biggest retail retreat are long. A coin without a score or outside the liquid list has target 0.\n\n8. pos = mean of the last H daily targets (days before the coin was eligible count as 0).\n\n9. Squeeze guard: if pos < 0 and the sum of fund over the last 72 hours is below -0.003 (shorts paid more than 0.3%), pos = 0.\n\n10. Trade only if |pos - held| >= 0.2, or pos = 0 and held is not 0, or the sign differs. Otherwise keep held. No other exit or stop. Position = pos times the coin risk unit.",
+    "grid": [
+     {
+      "parameter": "S (short window, days)",
+      "values": [
+       "3",
+       "7",
+       "14"
+      ]
+     },
+     {
+      "parameter": "H (smoothing, days)",
+      "values": [
+       "3",
+       "7",
+       "14"
+      ]
+     }
+    ],
+    "expected_turnover": "Checked daily. Typical holding 1 to 3 weeks. Roughly 25 to 60 times gross exposure traded per year, one way.",
+    "when_it_would_fail": "Long alt manias in which retail-favoured coins keep rising for months. Retail surges that come from real news (listings, upgrades) that professionals also buy. Korean or Turkish regulation that removes local retail trading. A token venue shutting down leaves the signal thinner.",
+    "price_only_version": "The same universe, ranking, mapping, smoothing, guard and trade band, with u replaced by the S-day log return of close (short the recent winners, long the recent losers)."
+   },
+   {
+    "name": "Retail fever rotation",
+    "why_it_pays": "Retail enthusiasm goes into altcoins, not into bitcoin. When Koreans' share of alt trading and public page views are high for that year, the late buyers are already in, and alts then tend to lag bitcoin as insiders, unlocks and professionals sell to them. When retail has gone, alts are neglected and cheap to hold. The crowd repeats this each cycle because it chases what is already famous.",
+    "coins": "big list traded (BTC against the other big-list coins). Fever is measured on all liquid-list alts with Korean data.",
+    "inputs": [
+     "close",
+     "qv",
+     "Upbit daily won volume and price",
+     "Bithumb daily won volume and price",
+     "Wikipedia page views (market pages and coin pages)"
+    ],
+    "formula": "Decide once a day at 02:00 UTC. Parameters: L = attention window in days, N = percentile window in days.\n\n1. For each liquid-list coin other than BTC and stablecoins that has Upbit or Bithumb data on day d:\n- kr_dollars = (sum over the available Korean venues of won volume / won price) * perp close per single token at 00:00 UTC ending day d. Adjust 1000X contracts to per-token price.\n- KA_d = sum of kr_dollars over those coins / sum of the same coins' daily perp qv. No exchange rate is needed.\n\n2. WV_d = total daily views of all Wikipedia pages in the data set. Use the latest published value.\n\n3. k_d = log(mean of KA over the last L days). w_d = log(mean of WV over the last L days). Missing days are skipped. At least 2/3 of the L days must exist.\n\n4. P_K = share of the values k in the last N days (today included) that are <= k_d. P_W is the same for w. Each needs at least 180 days of history. If P_K is unavailable, s = 0. If only P_W is unavailable, F = P_K, else F = (P_K + P_W)/2.\n\n5. raw = clip((F - 0.5)/0.3, -1, +1). If raw < 0, raw = 0.5*raw (the long-alt side runs at half size).\n\n6. Stall check. G_d = cumulative sum of (average daily log return of the current big-list alts - BTC daily log return). If raw > 0 and G_d > mean(G over the last 14 days), so alts are still beating BTC, raw = 0.5*raw.\n\n7. s = mean of raw over the last 3 days. Change the held s only if |s - held| >= 0.15, or s = 0 and held is not 0.\n\n8. Positions, in coin risk units: BTC = +s. Each of the K big-list coins other than BTC = -s/K. Positive s means long BTC, short alts. Negative s means short BTC, long alts. Rebalance alt weights when the big list changes.",
+    "grid": [
+     {
+      "parameter": "L (attention window, days)",
+      "values": [
+       "7",
+       "14",
+       "28"
+      ]
+     },
+     {
+      "parameter": "N (percentile window, days)",
+      "values": [
+       "240",
+       "365",
+       "540"
+      ]
+     }
+    ],
+    "expected_turnover": "Checked daily, resized about every one to two weeks, direction changes a few times a year. Roughly 10 to 20 times gross per year.",
+    "when_it_would_fail": "An alt season in which Korean share and attention stay at the top for months while alts keep beating bitcoin. A cycle where institutional money buys alts and retail stays absent, or where retail speculation moves to on-chain meme coins that neither Korea nor Wikipedia records. It has far fewer independent bets than rule 1.",
+    "price_only_version": "Identical, but F = the trailing N-day percentile of the L-day change in G (alts against BTC). Same clip, half size on the long-alt side, stall check, smoothing and positions."
+   },
+   {
+    "name": "Local premium fade",
+    "why_it_pays": "A coin that becomes dearer in Korea or Turkey than other coins shows local small buyers bidding it up in a walled market where arbitrage is slow. A coin dearer on Coinbase than other coins shows demand from larger dollar buyers. The first demand is impatient and exhausts itself, the second tends to persist. Being short the first and long the second takes the professional side.",
+    "coins": "liquid list, cross-sectional and market-neutral. A coin needs a Korean or Turkish price.",
+    "inputs": [
+     "close",
+     "fund",
+     "Upbit daily price",
+     "Bithumb daily price",
+     "Binance TRY daily price",
+     "BtcTurk daily price",
+     "Coinbase daily price"
+    ],
+    "formula": "Decide once a day at 02:00 UTC. Parameters: S = short window, B = baseline window, H = smoothing, all in days.\n\n1. For each venue v (Upbit, Bithumb, Binance TRY, BtcTurk, Coinbase), coin c and day d: g = log(venue price / perp close at the hour matching the venue's daily close). Put 1000X contracts on a per-token basis.\n\n2. Remove currency and market-wide premium: h = g - median of g over all coins on venue v that day. A venue with fewer than 8 coins that day is missing. If |h| > 0.20 (usually halted deposits or bad data), that observation is missing.\n\n3. e = mean(h over days d-S+1..d) - median(h over days d-S-B+1..d-S). Valid only with at least ceil(2S/3) short-window days and at least 2/3 of B baseline days. Clip e to [-0.10, +0.10].\n\n4. Per coin: eKR = mean of valid e from Upbit and Bithumb. eTR = mean of valid e from the two Turkish venues. eUS = e from Coinbase.\n\n5. Across coins, q = (ascending rank - 0.5)/n - 0.5 for each of eKR, eTR, eUS. A column with n < 8 is dropped that day.\n\n6. score = (mean of the available q of eKR and eTR) - 0.5*q(eUS), taking q(eUS) = 0 if missing. No Korean and no Turkish value means no score.\n\n7. Let m = q-rank of the S-day log return of close over the scored coins. Fit score = a + b*m by least squares across coins that day. u = residual.\n\n8. If fewer than 10 coins are scored, all targets are 0. Otherwise p = (ascending rank of u - 0.5)/n, and target = -clip((p - 0.5)/0.3, -1, +1). Unscored coins and coins outside the liquid list have target 0.\n\n9. pos = mean of the last H daily targets. If pos < 0 and the sum of fund over the last 72 hours is below -0.003, pos = 0.\n\n10. Trade only if |pos - held| >= 0.2, or pos = 0 and held is not 0, or the sign differs. Position = pos times the coin risk unit.",
+    "grid": [
+     {
+      "parameter": "S (short window, days)",
+      "values": [
+       "3",
+       "7",
+       "14"
+      ]
+     },
+     {
+      "parameter": "B (baseline window, days)",
+      "values": [
+       "30",
+       "90"
+      ]
+     },
+     {
+      "parameter": "H (smoothing, days)",
+      "values": [
+       "5",
+       "10"
+      ]
+     }
+    ],
+    "expected_turnover": "Checked daily. Typical holding 1 to 2 weeks. Roughly 35 to 70 times gross per year, one way. Premiums are noisier than volume shares, so this is the costliest of the three.",
+    "when_it_would_fail": "Premiums that reflect wallet suspensions or listing frictions rather than demand. Arbitrage becoming cheap enough that local premiums turn into noise. Local buyers being early rather than late in a given cycle. It overlaps with rule 1 during manias.",
+    "price_only_version": "The same universe, ranking, mapping, smoothing, guard and trade band, with u replaced by the S-day log return of close (short winners, long losers)."
+   }
+  ]
+ },
+ {
+  "rules": [
+   {
+    "name": "Habit strength trend",
+    "why_it_pays": "Small traders sell winners too early and average down on losers. While they do so, their orders slow the price's adjustment, so the trend continues and they pay for it. When the habit fades (they stop selling rises, or stop buying falls), the brake on price is gone and the trend is usually late. The habit comes from wanting to feel right, and new accounts keep arriving with it, so it should persist.",
+    "coins": "big list",
+    "inputs": [
+     "close",
+     "acc",
+     "byb"
+    ],
+    "formula": "Decide once a day at 00:00 UTC, separately for each coin. This measures how STRONGLY the crowd reacts per unit of price move, not the level of acc nor its change.\n\n1) TREND. r1 = 24h log return of close. sd = standard deviation of the last 60 non-overlapping r1 values (minimum 40, else position 0). For each L in {20, 60, 120} days times the speed factor s (grid; round to whole days): t_L = clip( ln(close_now / close_L_days_ago) / (sd * sqrt(L)), -1, +1 ). T = plain mean of the three t_L. If the longest lookback is not available, average those that are; at least two are needed, else position 0.\n\n2) CROWD REACTION. For each venue v in {acc, byb}: sample the last W days every 8 hours (00, 08, 16 UTC). At each sample take r = ln(close / close 24h earlier), clipped to +-3*sd, and d = venue value now minus venue value 24h earlier, clipped to +-1.0.\n b_up_v = - sum(d*r over samples with r>0) / sum(r^2 over samples with r>0): how hard the crowd sells rises.\n b_dn_v = - sum(d*r over samples with r<0) / sum(r^2 over samples with r<0): how hard it buys falls.\n No intercept. Each needs at least 12 valid samples, else missing.\n\n3) COMPARE WITH THE COIN'S OWN NORM. q_up_v = share of the once-a-day values of b_up_v over the previous 365 days (today excluded, minimum 90 values) that are below today's b_up_v. q_dn_v likewise. With fewer than 90 past values, set q = 0.5. q_up = mean over venues that have a value; q_dn likewise.\n\n4) MULTIPLIER. If T > 0 use q = q_up; if T < 0 use q = q_dn. M = clip( (q - 0.10) / 0.50, 0, 1 ): zero when the reaction is in the weakest tenth of its past year, full from the 60th percentile up.\n If b (mean over venues) is <= 0, the crowd is chasing the trend: set M = 0 whatever its rank.\n\n5) SMOOTH AND TRADE. target = 3-day simple mean of the daily T*M, always between -1 and +1. Move the position to target only if |target - current position| >= 0.20, or if target has the opposite sign to the position, or if |target| < 0.05 (then go to 0). Otherwise hold. No other entry, stop or exit.\n\n6) MISSING DATA. A venue older than 24h is missing. With one venue missing use the other. With both missing, hold the present position for up to 3 days, then 0. A coin that leaves the big list is closed at the next decision.",
+    "grid": [
+     {
+      "parameter": "W, window for crowd reaction (days)",
+      "values": [
+       "20",
+       "40",
+       "60"
+      ]
+     },
+     {
+      "parameter": "s, trend speed factor on 20/60/120 days",
+      "values": [
+       "0.5",
+       "1",
+       "1.5"
+      ]
+     }
+    ],
+    "expected_turnover": "About 2 to 4 position changes per coin per month, mostly partial; typical holding time 2 to 6 weeks; roughly 15 to 30 times the coin risk unit traded per coin per year.",
+    "when_it_would_fail": "Long sideways markets with false breakouts, where the crowd's selling of rises is simply right. Also sudden V-shaped reversals, and a change in who uses Binance or Bybit (bots, hedgers, copy trading) that alters the reaction without any change of mood. The one-year ranking adapts to that only slowly.",
+    "price_only_version": "Identical trend T, 3-day mean and 0.20 trading band, with M fixed at the average M of the full rule (one constant for the whole test, so average size is equal). Second check: replace d by the 24h change of ln(qv), to show that the crowd's reaction, not just any reaction to price, adds the value."
+   },
+   {
+    "name": "Quiet trend, loud exit",
+    "why_it_pays": "Small traders notice a move only after it has become large. They then arrive together, trade too much and add leverage after wins. Until then a trend is under-owned and drifts on. Once Korean volume, small trades and 3x tokens all explode after a big move, the last buyers are in and the ending is violent. Late arrivals pay both early holders and those who step aside. Attention always follows price, so each cycle repeats it.",
+    "coins": "big list",
+    "inputs": [
+     "close",
+     "n",
+     "Upbit daily won volume",
+     "Bithumb daily won volume",
+     "3x-long token daily dollars (Binance, Gate, Bybit)",
+     "3x-short token daily dollars (Binance, Gate, Bybit)"
+    ],
+    "formula": "Decide once a day at 01:00 UTC, per coin, using only completed and already published days.\n\n1) TREND. sd = standard deviation of the last 60 daily log returns (minimum 40, else position 0). For L in {20, 60, 120} days: t_L = clip( ln(close_now / close_L_days_ago) / (sd*sqrt(L)), -1, +1 ). T = mean of the available t_L (at least two, else position 0). Trend side S = sign(T).\n\n2) SMALL-TRADER NOISE. For a daily series X define its surge g(X) = ln( mean of X over the last 7 days ) - ln( median of X over the 180 days that end 7 days ago ). At least 5 valid days of 7 and 90 of 180 are needed; a zero mean or zero median makes it missing. Three parts:\n (a) g_a = g(number of trades n, summed per day).\n (b) g_b = g(Upbit won volume + Bithumb won volume). If only one exchange lists the coin over the whole window use that one; never mix a window with one exchange and a window with two.\n (c) g_c = side-specific leverage. If S = +1 use 3x-LONG token dollars; if S = -1 use 3x-SHORT token dollars. Compute g for each token venue alone and take the plain mean over venues that are valid, so a venue that opens or closes makes no jump.\n Turn each part into a percentile p: the share of that same part's daily values in the previous 365 days (today excluded, minimum 120 values, else missing) that lie below today's value. For (c) keep separate histories for the long-token and short-token versions.\n Noise N = mean of the available percentiles; at least two of the three parts are needed. If fewer, N is missing.\n\n3) SIZE OF THE WIN. G = S * ln(close_now / close_30_days_ago) / (sd * sqrt(30)). The move is 'mature' if G >= g0 (grid). Noise at the start of a move is not punished, only noise after a large win.\n\n4) STATE per coin: OPEN or BRAKED, start OPEN.\n OPEN -> BRAKED when the move is mature AND N >= h (grid).\n BRAKED -> OPEN when N <= 0.60, or when S has had the opposite sign to the one at braking for 2 daily decisions in a row.\n If N is missing, keep the state for up to 7 days, then set OPEN.\n\n5) POSITION. OPEN: target = 3-day simple mean of T. BRAKED: target = 0. Never bet against the trend; the gain comes from being absent when crowded moves break.\n Trade to target if |target - current position| >= 0.20, if its sign differs from the position, or if the state has just changed. Otherwise hold. Position always lies in -1..+1. A coin that leaves the big list is closed.",
+    "grid": [
+     {
+      "parameter": "h, noise percentile that brakes",
+      "values": [
+       "0.75",
+       "0.82",
+       "0.90"
+      ]
+     },
+     {
+      "parameter": "g0, size of the 30-day win in standard deviations",
+      "values": [
+       "0.75",
+       "1.0",
+       "1.5"
+      ]
+     }
+    ],
+    "expected_turnover": "About 2 to 3 changes per coin per month plus roughly 4 to 8 brake events per coin per year; typical holding 2 to 6 weeks; about 15 to 25 times the coin risk unit traded per coin per year.",
+    "when_it_would_fail": "In a mania that stays loud for months (early 2021) it leaves too early and misses the steepest part. It also loses in sideways markets like any trend rule. The token part gets weaker as venues close, and Korean volume can surge for local listing or fee reasons unrelated to the world price.",
+    "price_only_version": "Same trend, same maturity test and same state machine, but N is the percentile, over the previous 365 days, of the 7-day mean of daily ln(high/low) minus its prior 180-day median. A second comparison never brakes at all (pure trend T)."
+   },
+   {
+    "name": "Spent lottery tickets",
+    "why_it_pays": "Small traders overpay for coins that recently had a few huge days, because they picture the next one. They buy in tiny tickets, and Koreans especially so. When the jump is over, the buyers hold on hoping while insiders and early holders sell to them, and the coin bleeds. The buyers rarely short, so the overpricing corrects slowly. The appetite for a small chance of a fortune does not go away.",
+    "coins": "liquid list without BTC and ETH",
+    "inputs": [
+     "close",
+     "qv",
+     "n",
+     "fund",
+     "Upbit daily won volume",
+     "Bithumb daily won volume"
+    ],
+    "formula": "Rank once a week, Monday 01:00 UTC; check exits daily at 01:00 UTC. A coin is eligible if it is in the liquid list now, is not BTC or ETH, and has at least 60 days of history. If fewer than 10 coins are eligible, hold nothing.\n\n1) THREE LOTTERY MARKS per coin, over the last K days (grid):\n (a) BIG DAYS: mean of the 5 highest daily log returns in the K days.\n (b) SMALL TICKETS: a = ln( sum of qv / sum of n ) over the K days. Across the eligible coins regress a on a constant and ln(sum of qv) by ordinary least squares; mark = minus the residual, so it is high when trades are small for a coin of that turnover.\n (c) KOREAN SHARE: won volume of Upbit + Bithumb over the K days, converted to dollars at the daily won rate, divided by the sum of qv. A coin not traded in Korea has this mark missing, not zero.\n Convert each mark to a cross-sectional rank from 0 (lowest) to 1 (highest) among coins that have it. If fewer than 6 coins have mark (c), drop it for everybody that week.\n Lottery score Z = 0.5 * rank(a) + 0.5 * mean of the available ranks of (b) and (c). If neither (b) nor (c) is available the coin is not eligible.\n\n2) SPENT TEST. A ticket may be shorted only when its run is over: close < simple mean of the last m daily closes (grid) AND close <= 0.80 * highest hourly high of the last 60 days.\n\n3) SHORT SIDE. Let E = number of eligible coins and k = max(2, round(0.20*E)). On Monday open a short in each coin that is among the k highest Z, passes the spent test, and has a sum of funding over the last 7 days >= -0.5% (do not pay heavily to be short). Position -1.\n Keep an existing short on Monday while the coin is still among the 2k highest Z; otherwise close it.\n Daily exits: close the short if close > 1.05 * its m-day mean, or if the 7-day funding sum < -1.0%, or if the coin leaves the liquid list. After a daily exit it can come back only at a Monday ranking.\n\n4) LONG SIDE, to remove the market. Candidates are the k lowest Z; an existing long is kept while it is among the 2k lowest Z. If a coin would qualify for both sides it is held on neither. Let nS = number of shorts and nL = number of longs. Each long has position min(1, nS/nL), so both sides carry equal total coin risk units; if nS > nL, scale every short to -nL/nS. If nS = 0, hold no longs. Recompute these scales on Mondays and on days with a daily exit; trade a scale change only if it moves a position by 0.20 or more.\n\n5) MISSING DATA. A day without qv or n is skipped; a coin with more than 20% of days missing in the K-day window is not eligible. A coin whose price stops is closed at the last tradable price.",
+    "grid": [
+     {
+      "parameter": "K, window for lottery marks (days)",
+      "values": [
+       "20",
+       "30",
+       "60"
+      ]
+     },
+     {
+      "parameter": "m, moving average for 'run is over' (days)",
+      "values": [
+       "10",
+       "20",
+       "40"
+      ]
+     }
+    ],
+    "expected_turnover": "Shorts held about 2 to 5 weeks, longs about 4 to 8 weeks; roughly a quarter to a third of the book changes per week, about 25 to 40 times one side's size per year, partly at the 0.20% cost.",
+    "when_it_would_fail": "In sharp altcoin rebounds, when beaten-down speculative coins rise fastest and quiet coins lag (early 2021, start of 2023, late 2024). In 2020-21 there are only 10 to 30 coins, so each side is 2 to 6 names and one squeeze matters. Very negative funding can also shut the rule out of the best shorts.",
+    "price_only_version": "Same universe, spent test, funding filter, exits and long side, but Z = rank(a) alone (the mean of the 5 highest daily returns). A second comparison shorts on the spent test only, choosing the k coins with the highest 30-day volatility."
+   }
+  ]
+ }
+]

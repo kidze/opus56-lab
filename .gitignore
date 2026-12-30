@@ -1,0 +1,11 @@
+.venv/
+data/
+__pycache__/
+.pytest_cache/
+*.pyc
+results/**/*.npy
+results/**/*.parquet
+scratch/
+runs/**/*.npy
+runs/*.npy
+runs/*.parquet
